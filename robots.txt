@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+Disallow: /admin.html
+
+# Naver Yeti
+User-agent: Yeti
+Allow: /
+Disallow: /admin.html
+
+Sitemap: https://moonsenter.com/sitemap.xml
