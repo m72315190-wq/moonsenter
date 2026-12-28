@@ -22,7 +22,7 @@ window.SITE_DATA = {
   company: {
     ceo: "문수랑",
     bizNo: "486-70-00662",
-    address: "경기도 수원시 권선구 권중로 31, 307동 106호",
+    address: "경기도 수원시 권선구 권중로 31",
     phone: "010-7231-5190",
     email: "feel71@hanmail.net",
     certLine: "여성기업 확인 · 경기지방중소벤처기업청"
