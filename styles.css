@@ -2811,3 +2811,18 @@ body.has-preview-banner .mobile-nav {
     transform: none !important;
   }
 }
+
+/* ------------------------------ 수행실적 → 행사 소식 링크 ------------------------------ */
+.portfolio-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 36px;
+}
+
+.portfolio-more .btn svg {
+  transition: transform 0.3s var(--ease-out);
+}
+
+.portfolio-more .btn:hover svg {
+  transform: translateX(4px);
+}

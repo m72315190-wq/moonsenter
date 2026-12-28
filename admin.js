@@ -5,13 +5,14 @@
    · [변경사항 저장]을 누르면 이 브라우저의 localStorage에 저장되고,
      index.html을 열면 저장된 편집본이 먼저 보입니다(이 기기에서만).
    · 모든 방문자에게 공개하려면 [내려받기·백업] 탭에서
-     portfolio-data.js / site-data.js 를 내려받아 배포할 파일에 덮어씁니다.
+     portfolio-data.js / news-data.js / site-data.js 를 내려받아 배포할 파일에 덮어씁니다.
    ========================================================================= */
 (function () {
   'use strict';
 
   var K_SITE = 'moonsenter.siteData.v1';
   var K_PORT = 'moonsenter.portfolioData.v1';
+  var K_NEWS = 'moonsenter.newsData.v1';
   var K_TIME = 'moonsenter.updatedAt.v1';
 
   /* ------------------------------ 도구 ------------------------------ */
@@ -97,15 +98,63 @@
     });
   }
 
+  /* ------------------------------ 행사 소식 데이터 ------------------------------ */
+  var NEWS_CATS = ['행사 후기', '장비·렌탈', '공지'];
+
+  function normalizeNews(arr) {
+    if (!Array.isArray(arr)) return [];
+    return arr.map(function (p, i) {
+      var o = Object.assign({}, p);
+      o.id = o.id || ('news-' + Date.now() + '-' + i);
+      o.category = o.category || '공지';
+      o.date = o.date || '';
+      o.title = o.title || '';
+      o.location = o.location || '';
+      o.summary = o.summary || '';
+      if (Array.isArray(o.services)) o.services = o.services.map(function (x) { return String(x == null ? '' : x); });
+      else if (typeof o.services === 'string') o.services = o.services.split('\n');
+      else o.services = [];
+      if (Array.isArray(o.body)) o.body = o.body.map(function (x) { return String(x == null ? '' : x); });
+      else if (typeof o.body === 'string') o.body = o.body.split('\n');
+      else o.body = [];
+      var imgs = Array.isArray(o.images) ? o.images : [];
+      o.images = imgs.map(function (im) {
+        if (typeof im === 'string') return im ? { src: im, caption: '' } : null;
+        if (im && im.src) return { src: im.src, caption: im.caption || '' };
+        return null;
+      }).filter(Boolean);
+      return o;
+    });
+  }
+
+  function cleanNewsForExport(arr) {
+    return normalizeNews(arr).map(function (o) {
+      return {
+        id: o.id,
+        category: o.category,
+        date: o.date,
+        title: o.title,
+        location: o.location,
+        summary: o.summary.trim(),
+        services: o.services.map(function (s) { return s.trim(); }).filter(Boolean),
+        body: o.body.map(function (s) { return s.trim(); }).filter(Boolean),
+        images: o.images.map(function (im) { return { src: im.src, caption: (im.caption || '').trim() }; })
+      };
+    });
+  }
+
   /* ------------------------------ 상태 ------------------------------ */
   var DEFAULTS_SITE = window.SITE_DATA || {};
   var DEFAULTS_PORTFOLIO = window.PORTFOLIO_DATA || [];
+  var DEFAULTS_NEWS = window.NEWS_DATA || [];
 
   var state = {
     site: clone(DEFAULTS_SITE),
-    portfolio: normalizePortfolio(clone(DEFAULTS_PORTFOLIO))
+    portfolio: normalizePortfolio(clone(DEFAULTS_PORTFOLIO)),
+    news: normalizeNews(clone(DEFAULTS_NEWS))
   };
   var editingId = null;
+  var editingNewsId = null;
   var dirty = false;
   var savedAt = null;
   var openBlocks = {};
@@ -514,7 +563,268 @@
   }
 
   /* =========================================================================
-     ② 기본정보 · 히어로 · 연락처
+     ② 행사 소식 편집
+     ========================================================================= */
+  function todayIso() {
+    var d = new Date();
+    var p = function (n) { return String(n).padStart(2, '0'); };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+  }
+
+  function newsCategoryOptions(current) {
+    var list = NEWS_CATS.slice();
+    if (current && list.indexOf(current) < 0) list.push(current);
+    return list.map(function (c) {
+      return '<option value="' + escAttr(c) + '"' + (c === current ? ' selected' : '') + '>' + esc(c) + '</option>';
+    }).join('');
+  }
+
+  function newsSub(item) {
+    var parts = [item.category, item.date, item.location].filter(Boolean);
+    if (item.images.length) parts.push('사진 ' + item.images.length + '장');
+    return parts.join(' · ') || '분류 · 날짜를 입력해 주세요';
+  }
+
+  function newsImagesHtml(item) {
+    if (!item.images.length) return '<div class="g-empty">사진 없음 — 사진 없이도 소식이 게시됩니다.</div>';
+    return '<div class="gallery-grid">' + item.images.map(function (im, k) {
+      return '<div class="g-item">' +
+        '<button type="button" class="g-thumb" data-nact="zoom" data-idx="' + k + '" aria-label="사진 ' + (k + 1) + ' 크게 보기"><img src="' + escAttr(im.src) + '" alt=""></button>' +
+        '<div class="g-btns">' +
+          '<button type="button" data-nact="left" data-idx="' + k + '" aria-label="앞으로" ' + (k === 0 ? 'disabled' : '') + '>←</button>' +
+          '<button type="button" data-nact="right" data-idx="' + k + '" aria-label="뒤로" ' + (k === item.images.length - 1 ? 'disabled' : '') + '>→</button>' +
+          '<button type="button" data-nact="del" data-idx="' + k + '" aria-label="삭제">✕</button>' +
+        '</div>' +
+        '<input type="text" class="g-cap" data-news-cap="' + k + '" value="' + escAttr(im.caption || '') + '" placeholder="사진 설명" aria-label="사진 ' + (k + 1) + ' 설명">' +
+      '</div>';
+    }).join('') + '</div>';
+  }
+
+  function renderNewsAdmin() {
+    var list = document.getElementById('newsAdminList');
+    if (!list) return;
+    var items = state.news;
+    var chip = document.getElementById('newsCountChip');
+    if (chip) chip.textContent = items.length + '건';
+    if (!items.length) {
+      list.innerHTML = '<div class="g-empty" style="padding:36px">등록된 행사 소식이 없습니다. 위쪽 [＋ 소식 추가] 버튼으로 첫 소식을 추가해 보세요.</div>';
+      return;
+    }
+    list.innerHTML = items.map(newsCardHtml).join('');
+  }
+
+  function newsCardHtml(item, i) {
+    var isOpen = editingNewsId === item.id;
+    var total = state.news.length;
+    var thumb = item.images.length ? item.images[0].src : '';
+    return '<article class="acard' + (isOpen ? ' is-open' : '') + '" data-nid="' + escAttr(item.id) + '">' +
+      '<div class="acard-head">' +
+        '<span class="acard-num">' + String(i + 1).padStart(2, '0') + '</span>' +
+        '<div class="acard-thumb">' + (thumb ? '<img src="' + escAttr(thumb) + '" alt="">' : '사진<br>없음') + '</div>' +
+        '<div class="acard-title">' +
+          '<strong>' + esc(item.title || '(제목을 입력해 주세요)') + '</strong>' +
+          '<span>' + esc(newsSub(item)) + '</span>' +
+        '</div>' +
+        '<div class="acard-actions">' +
+          '<button type="button" class="abtn abtn-ghost abtn-sm icon-btn" data-news-act="up" ' + (i === 0 ? 'disabled' : '') + ' aria-label="위로 이동">↑</button>' +
+          '<button type="button" class="abtn abtn-ghost abtn-sm icon-btn" data-news-act="down" ' + (i === total - 1 ? 'disabled' : '') + ' aria-label="아래로 이동">↓</button>' +
+          '<button type="button" class="abtn abtn-plum abtn-sm" data-news-act="toggle">' + (isOpen ? '접기' : '수정') + '</button>' +
+          '<button type="button" class="abtn abtn-danger abtn-sm" data-news-act="delete">삭제</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="acard-body"' + (isOpen ? '' : ' hidden') + '>' +
+        '<div class="agrid">' +
+          '<div class="afield full"><label>제목<span class="req">*</span></label>' +
+            '<input type="text" data-news-field="title" value="' + escAttr(item.title) + '" placeholder="예) 수원시 자원봉사자의 날"></div>' +
+          '<div class="afield"><label>분류</label>' +
+            '<select data-news-field="category">' + newsCategoryOptions(item.category) + '</select>' +
+            '<span class="hint">목록 필터와 카드 배지에 표시됩니다.</span></div>' +
+          '<div class="afield"><label>날짜</label>' +
+            '<input type="date" data-news-field="date" value="' + escAttr(item.date) + '"></div>' +
+          '<div class="afield full"><label>장소</label>' +
+            '<input type="text" data-news-field="location" value="' + escAttr(item.location) + '" placeholder="예) 수원남문시장 지동교 (비워 두어도 됩니다)"></div>' +
+          '<div class="afield full"><label>짧은 요약</label>' +
+            '<textarea data-news-field="summary" rows="2" placeholder="목록 카드에 보여 줄 한두 문장">' + esc(item.summary) + '</textarea></div>' +
+          '<div class="afield full"><label>서비스 태그</label>' +
+            '<textarea data-news-field="services" rows="3" placeholder="한 줄에 한 태그씩&#10;예) 무대&#10;예) LED">' + esc(item.services.join('\n')) + '</textarea>' +
+            '<span class="hint">상세 보기 아래 골드 태그로 보입니다. 한 줄에 하나씩 입력하세요.</span></div>' +
+          '<div class="afield full"><label>본문</label>' +
+            '<textarea data-news-field="body" rows="7" placeholder="한 줄에 한 문단씩 입력하세요.">' + esc(item.body.join('\n')) + '</textarea>' +
+            '<span class="hint">한 줄이 문단 하나가 됩니다. 빈 줄은 넣지 않아도 됩니다.</span></div>' +
+          '<div class="afield full">' +
+            '<span class="alabel">사진 <span class="hint">— 첫 번째 사진이 목록 카드의 대표 사진이 됩니다. 사진마다 설명을 달 수 있어요.</span></span>' +
+            newsImagesHtml(item) +
+            '<div class="gallery-add">' +
+              '<button type="button" class="abtn abtn-plum abtn-sm" data-nact="upload">＋ 사진 올리기</button>' +
+              '<input type="text" class="g-url-input" placeholder="또는 사진 주소로 추가 (assets/... 또는 https://...)">' +
+              '<button type="button" class="abtn abtn-ghost abtn-sm" data-nact="add-url">주소로 추가</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+    '</article>';
+  }
+
+  function addNewsItem() {
+    var id = 'news-' + Date.now();
+    state.news.push({
+      id: id, category: '행사 후기', date: todayIso(), title: '', location: '',
+      summary: '', services: [], body: [], images: []
+    });
+    editingNewsId = id;
+    markDirty();
+    renderNewsAdmin();
+    window.setTimeout(function () {
+      var card = document.querySelector('#newsAdminList .acard[data-nid="' + String(id).replace(/"/g, '\\"') + '"]');
+      if (!card) return;
+      var input = card.querySelector('[data-news-field="title"]');
+      if (input) {
+        input.focus();
+        if (input.scrollIntoView) input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else if (card.scrollIntoView) {
+        card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 40);
+    toast('새 소식을 추가했습니다. 내용을 입력하고 [변경사항 저장]을 눌러 주세요.');
+  }
+
+  function updateNewsField(el, card, item) {
+    var field = el.getAttribute('data-news-field');
+    if (field === 'services') item.services = el.value.split('\n');
+    else if (field === 'body') item.body = el.value.split('\n');
+    else item[field] = el.value;
+    if (field === 'title') {
+      var strong = card.querySelector('.acard-title strong');
+      if (strong) strong.textContent = el.value || '(제목을 입력해 주세요)';
+    }
+    markDirty();
+  }
+
+  function setupNewsHandlers() {
+    var list = document.getElementById('newsAdminList');
+    if (!list) return;
+
+    list.addEventListener('click', function (e) {
+      var card = e.target.closest('.acard');
+      if (!card) return;
+      var id = card.getAttribute('data-nid');
+      var idx = -1;
+      for (var i = 0; i < state.news.length; i++) if (state.news[i].id === id) { idx = i; break; }
+      if (idx < 0) return;
+      var item = state.news[idx];
+
+      var actBtn = e.target.closest('[data-news-act]');
+      if (actBtn) {
+        var act = actBtn.getAttribute('data-news-act');
+        if (act === 'toggle') {
+          editingNewsId = editingNewsId === id ? null : id;
+          renderNewsAdmin();
+          if (editingNewsId) {
+            window.setTimeout(function () {
+              var c = document.querySelector('#newsAdminList .acard[data-nid="' + String(id).replace(/"/g, '\\"') + '"]');
+              if (c && c.scrollIntoView) c.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 40);
+          }
+        } else if (act === 'up') {
+          if (idx > 0) {
+            var t = state.news[idx - 1]; state.news[idx - 1] = state.news[idx]; state.news[idx] = t;
+            markDirty(); renderNewsAdmin();
+          }
+        } else if (act === 'down') {
+          if (idx < state.news.length - 1) {
+            var t2 = state.news[idx + 1]; state.news[idx + 1] = state.news[idx]; state.news[idx] = t2;
+            markDirty(); renderNewsAdmin();
+          }
+        } else if (act === 'delete') {
+          var name = item.title || '새 소식';
+          if (window.confirm('「' + name + '」을(를) 삭제할까요?\n삭제 후 [변경사항 저장]을 눌러야 이 기기에 반영됩니다.')) {
+            state.news.splice(idx, 1);
+            if (editingNewsId === id) editingNewsId = null;
+            markDirty(); renderNewsAdmin();
+            toast('소식을 삭제했습니다. [변경사항 저장]을 눌러 주세요.');
+          }
+        }
+        return;
+      }
+
+      var nBtn = e.target.closest('[data-nact]');
+      if (nBtn) {
+        var nact = nBtn.getAttribute('data-nact');
+        if (nact === 'upload') {
+          pickImages(true).then(function (files) {
+            if (!files.length) return;
+            toast('사진 ' + files.length + '장을 줄이는 중…', false, 1500);
+            var added = 0, failed = 0;
+            return files.reduce(function (chain, f) {
+              return chain.then(function () {
+                return fileToDataUrl(f).then(function (data) {
+                  item.images.push({ src: data, caption: '' });
+                  added++;
+                }).catch(function () { failed++; });
+              });
+            }, Promise.resolve()).then(function () {
+              markDirty(); renderNewsAdmin();
+              toast(added + '장의 사진을 추가했습니다.' + (failed ? ' (' + failed + '장은 실패)' : ''));
+            });
+          });
+        } else if (nact === 'add-url') {
+          var input = card.querySelector('.g-url-input');
+          var v = (input && input.value || '').trim();
+          if (!v) { if (input) input.focus(); return; }
+          item.images.push({ src: v, caption: '' });
+          markDirty(); renderNewsAdmin();
+          toast('사진을 추가했습니다.');
+        } else {
+          var ni = parseInt(nBtn.getAttribute('data-idx'), 10);
+          if (nact === 'zoom') {
+            if (item.images[ni]) openZoom(item.images[ni].src);
+            return;
+          }
+          if (nact === 'left' && ni > 0) {
+            var ti = item.images[ni - 1]; item.images[ni - 1] = item.images[ni]; item.images[ni] = ti;
+          } else if (nact === 'right' && ni < item.images.length - 1) {
+            var tj = item.images[ni + 1]; item.images[ni + 1] = item.images[ni]; item.images[ni] = tj;
+          } else if (nact === 'del') {
+            item.images.splice(ni, 1);
+          } else {
+            return;
+          }
+          markDirty(); renderNewsAdmin();
+        }
+      }
+    });
+
+    list.addEventListener('input', function (e) {
+      var el = e.target;
+      var card = el.closest('.acard');
+      if (!card) return;
+      var id = card.getAttribute('data-nid');
+      var item = null;
+      for (var i = 0; i < state.news.length; i++) if (state.news[i].id === id) { item = state.news[i]; break; }
+      if (!item) return;
+      if (el.matches('[data-news-field]')) {
+        updateNewsField(el, card, item);
+      } else if (el.matches('[data-news-cap]')) {
+        var ci = parseInt(el.getAttribute('data-news-cap'), 10);
+        if (item.images[ci]) { item.images[ci].caption = el.value; markDirty(); }
+      }
+    });
+
+    list.addEventListener('change', function (e) {
+      var el = e.target;
+      if (!el.matches || !el.matches('select[data-news-field], input[type="date"][data-news-field]')) return;
+      var card = el.closest('.acard');
+      if (!card) return;
+      var id = card.getAttribute('data-nid');
+      var item = null;
+      for (var i = 0; i < state.news.length; i++) if (state.news[i].id === id) { item = state.news[i]; break; }
+      if (!item) return;
+      updateNewsField(el, card, item);
+    });
+  }
+
+  /* =========================================================================
+     ③ 기본정보 · 히어로 · 연락처
      ========================================================================= */
   function textField(label, path, value, opts) {
     opts = opts || {};
@@ -603,7 +913,7 @@
   }
 
   /* =========================================================================
-     ③ 핵심지표 · 서비스 · 강점 · 진행과정 · FAQ
+     ④ 핵심지표 · 서비스 · 강점 · 진행과정 · FAQ
      ========================================================================= */
   var BLOCK_KEYS = ['metrics', 'services', 'why', 'portfolio-title', 'process', 'faq'];
 
@@ -931,6 +1241,7 @@
     try {
       localStorage.setItem(K_SITE, JSON.stringify(state.site));
       localStorage.setItem(K_PORT, JSON.stringify(cleanPortfolioForExport(state.portfolio)));
+      localStorage.setItem(K_NEWS, JSON.stringify(cleanNewsForExport(state.news)));
       savedAt = new Date().toISOString();
       try { localStorage.setItem(K_TIME, savedAt); } catch (e2) { /* 무시 */ }
       dirty = false;
@@ -944,7 +1255,7 @@
   }
 
   /* =========================================================================
-     ④ 내려받기 · 백업
+     ⑤ 내려받기 · 백업
      ========================================================================= */
   function download(filename, text, mime) {
     var blob = new Blob([text], { type: mime || 'text/plain;charset=utf-8' });
@@ -987,13 +1298,23 @@
       'window.PORTFOLIO_DATA = ' + JSON.stringify(cleanPortfolioForExport(state.portfolio), null, 2) + ';\n';
   }
 
+  function newsDataJs() {
+    return '/* =========================================================================\n' +
+      '   문스엔터 행사 소식 데이터 (news-data.js)\n' +
+      '   · admin.html(간편 편집기)에서 내려받음: ' + stampLabel() + '\n' +
+      '   · 이 파일을 moonsenter-site/news-data.js 에 덮어쓰면 모든 방문자에게 반영됩니다.\n' +
+      '   ========================================================================= */\n' +
+      'window.NEWS_DATA = ' + JSON.stringify(cleanNewsForExport(state.news), null, 2) + ';\n';
+  }
+
   function backupJson() {
     return JSON.stringify({
       app: 'moonsenter-site',
       version: 1,
       exportedAt: new Date().toISOString(),
       siteData: state.site,
-      portfolioData: cleanPortfolioForExport(state.portfolio)
+      portfolioData: cleanPortfolioForExport(state.portfolio),
+      newsData: cleanNewsForExport(state.news)
     }, null, 2);
   }
 
@@ -1010,11 +1331,14 @@
           var data = JSON.parse(reader.result);
           var siteData = data.siteData || data.SITE_DATA || null;
           var portfolioData = data.portfolioData || data.PORTFOLIO_DATA || null;
-          if (!siteData && !portfolioData && Array.isArray(data)) portfolioData = data;
-          if (!siteData && !portfolioData) throw new Error('no data');
+          var newsData = data.newsData || data.NEWS_DATA || null;
+          if (!siteData && !portfolioData && !newsData && Array.isArray(data)) portfolioData = data;
+          if (!siteData && !portfolioData && !newsData) throw new Error('no data');
           if (siteData && isPlainObject(siteData)) state.site = deepMerge(clone(DEFAULTS_SITE), siteData);
           if (Array.isArray(portfolioData)) state.portfolio = normalizePortfolio(portfolioData);
+          if (Array.isArray(newsData)) state.news = normalizeNews(newsData);
           editingId = null;
+          editingNewsId = null;
           renderAllAdmin();
           markDirty();
           toast('JSON을 불러왔습니다. 내용을 확인한 뒤 [변경사항 저장]을 눌러 주세요.', false, 3500);
@@ -1031,10 +1355,13 @@
     if (!window.confirm('편집기 내용을 처음 기본값으로 되돌립니다.\n이 기기에 저장된 편집 내용도 지워집니다. 계속할까요?')) return;
     state.site = clone(DEFAULTS_SITE);
     state.portfolio = normalizePortfolio(clone(DEFAULTS_PORTFOLIO));
+    state.news = normalizeNews(clone(DEFAULTS_NEWS));
     editingId = null;
+    editingNewsId = null;
     try {
       localStorage.removeItem(K_SITE);
       localStorage.removeItem(K_PORT);
+      localStorage.removeItem(K_NEWS);
       localStorage.removeItem(K_TIME);
     } catch (e) { /* 무시 */ }
     savedAt = null;
@@ -1049,6 +1376,7 @@
      ========================================================================= */
   function renderAllAdmin() {
     renderPortfolioAdmin();
+    renderNewsAdmin();
     renderBasicForm();
     renderSectionsAdmin();
     updateStatus();
@@ -1057,8 +1385,10 @@
   function loadStored() {
     var storedSite = readJson(K_SITE);
     var storedPort = readJson(K_PORT);
+    var storedNews = readJson(K_NEWS);
     if (storedSite && isPlainObject(storedSite)) state.site = deepMerge(clone(DEFAULTS_SITE), storedSite);
     if (Array.isArray(storedPort)) state.portfolio = normalizePortfolio(storedPort);
+    if (Array.isArray(storedNews)) state.news = normalizeNews(storedNews);
     try { savedAt = localStorage.getItem(K_TIME); } catch (e) { savedAt = null; }
     dirty = false;
   }
@@ -1100,12 +1430,23 @@
         saveChanges(true);
       });
     }
+    var previewNewsBtn = document.getElementById('previewNewsBtn');
+    if (previewNewsBtn) {
+      previewNewsBtn.addEventListener('click', function () {
+        saveChanges(true);
+      });
+    }
 
     /* 내보내기 버튼 */
     var dlPort = document.getElementById('dlPortfolioBtn');
     if (dlPort) dlPort.addEventListener('click', function () {
       download('portfolio-data.js', portfolioDataJs());
       toast('portfolio-data.js 파일을 내려받았습니다.', false, 3000);
+    });
+    var dlNews = document.getElementById('dlNewsBtn');
+    if (dlNews) dlNews.addEventListener('click', function () {
+      download('news-data.js', newsDataJs());
+      toast('news-data.js 파일을 내려받았습니다.', false, 3000);
     });
     var dlSite = document.getElementById('dlSiteBtn');
     if (dlSite) dlSite.addEventListener('click', function () {
@@ -1126,8 +1467,13 @@
     var addPf = document.getElementById('addPortfolioBtn');
     if (addPf) addPf.addEventListener('click', addPortfolioItem);
 
+    /* 소식 추가 */
+    var addNews = document.getElementById('addNewsBtn');
+    if (addNews) addNews.addEventListener('click', addNewsItem);
+
     /* 각 영역 */
     setupPortfolioHandlers();
+    setupNewsHandlers();
     setupSectionsHandlers();
     setupGlobalBindings();
 
